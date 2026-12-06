@@ -18,7 +18,13 @@ body { display: flex; align-items: center; justify-content: center; min-height: 
 <h1 style="margin: 0; font-family: 'Space Grotesk', Inter, system-ui, sans-serif; font-weight: 600; font-size: 20px; line-height: 1.2; color: #ffffff">Kanche flick test</h1>
 <p style="margin: 0; font-size: 14px; line-height: 1.4; color: #f0e6da">Drag back from the blue marble and let go to flick it.</p>
 </div>
+<div style="display: flex; flex-direction: column; align-items: flex-end; gap: 10px">
 <button id="reset" style="pointer-events: auto; min-height: 44px; padding: 0 18px; border: 0; border-radius: 12px; background: #ffffff; color: #1c140d; font-family: Inter, system-ui, sans-serif; font-weight: 500; font-size: 15px; cursor: pointer">Reset marbles</button>
+<div style="display: flex; align-items: center; gap: 12px; padding: 0 14px; min-height: 44px; background: rgba(24, 17, 11, 0.8); border-radius: 12px; pointer-events: auto">
+<label for="sand-depth" style="font-size: 14px; line-height: 1.4; color: #ffffff">Sand depth</label>
+<input id="sand-depth" type="range" min="0" max="1" step="0.05" value="0.5" style="width: 150px; height: 44px; margin: 0; accent-color: #ffffff; cursor: pointer">
+</div>
+</div>
 </div>
 </div>
 <script>
@@ -31,6 +37,10 @@ uniform mat3 uR[5];
 uniform vec3 uC[5];
 uniform vec4 uAim;
 uniform float uAimOn;
+uniform sampler2D uTrail;
+uniform float uSand;
+uniform vec4 uP[16];
+uniform float uPa[16];
 const vec3 L = vec3(0.4397, 0.8305, 0.3420);
 
 float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -60,12 +70,19 @@ float sphShadow(vec3 ro, vec4 s){
 }
 vec3 groundCol(vec2 p){
   float n = fbm(p * 0.7);
-  vec3 c = mix(vec3(0.27, 0.17, 0.10), vec3(0.40, 0.27, 0.16), n);
-  c *= 0.9 + 0.2 * noise(p * 23.0);
-  c *= 1.0 - 0.25 * smoothstep(0.72, 0.8, noise(p * 6.0 + 7.0));
+  vec3 c = mix(mix(vec3(0.27, 0.17, 0.10), vec3(0.41, 0.31, 0.18), uSand), mix(vec3(0.40, 0.27, 0.16), vec3(0.54, 0.43, 0.26), uSand), n);
+  c *= 0.86 + 0.28 * noise(p * 46.0);
+  c *= 1.0 - 0.18 * smoothstep(0.74, 0.8, noise(p * 6.0 + 7.0));
+  c += vec3(0.22, 0.20, 0.15) * step(0.992, hash(floor(p * 70.0))) * min(uSand * 2.0, 1.5);
+  vec2 tuv = (p + 8.0) / 16.0;
+  vec2 te = vec2(0.789, 0.614) * (1.5 / 512.0);
+  float g0 = texture2D(uTrail, tuv).r;
+  float gr = texture2D(uTrail, tuv + te).r - texture2D(uTrail, tuv - te).r;
+  c *= 1.0 - 0.60 * uSand * g0;
+  c *= clamp(1.0 + 3.2 * uSand * gr, 0.55, 1.6);
   float d = abs(length(p) - 3.0);
   float line = smoothstep(0.09, 0.03, d) * (0.5 + 0.5 * noise(p * 11.0));
-  c = mix(c, vec3(0.80, 0.77, 0.70), line * 0.85);
+  c = mix(c, vec3(0.80, 0.77, 0.70), line * 0.85 * (1.0 - min(1.6 * uSand, 1.0) * g0));
   vec3 P = vec3(p.x, 0.0, p.y);
   float sh = 1.0;
   vec3 ca = vec3(0.0);
@@ -138,6 +155,7 @@ void main(){
       if(t > 0.0 && t < tmin){ tmin = t; hs = s; hm = uR[i]; hc = uC[i]; }
     }
   }
+  if(tmin < 1.0e8 && ro.y + rd.y * tmin < 0.0) tmin = 1.0e9;
   vec3 col;
   if(tmin < 1.0e8){
     vec3 p = ro + rd * tmin;
@@ -168,6 +186,18 @@ void main(){
   } else {
     col = env(ro, rd);
   }
+  for(int i = 0; i < 16; i++){
+    float pa = uPa[i];
+    if(pa > 0.002){
+      vec4 d = uP[i];
+      vec3 w = d.xyz - ro;
+      float tp = dot(w, rd);
+      if(tp < tmin){
+        vec3 cc = w - rd * tp;
+        col = mix(col, vec3(0.60, 0.50, 0.38), pa * exp(-dot(cc, cc) / (d.w * d.w)));
+      }
+    }
+  }
   col = 1.0 - exp(-col * 1.5);
   col = pow(col, vec3(0.4545));
   col *= 1.0 - 0.09 * dot(uv, uv);
@@ -178,6 +208,11 @@ void main(){
 class Component {
   constructor() {
     this.props = { bounce: 0.92, grip: 22 };
+    this.state = {};
+  }
+
+  setState(o) {
+    this.state = Object.assign({}, this.state, o);
   }
 
   componentDidMount() {
@@ -209,6 +244,7 @@ class Component {
     ];
     this.aim = null;
     this.drag = false;
+    this.clearSand();
   }
 
   setup(cv) {
@@ -250,12 +286,32 @@ class Component {
       R: u('uR[0]') || u('uR'),
       C: u('uC[0]') || u('uC'),
       aim: u('uAim'),
-      aimOn: u('uAimOn')
+      aimOn: u('uAimOn'),
+      trail: u('uTrail'),
+      sand: u('uSand'),
+      P: u('uP[0]') || u('uP'),
+      Pa: u('uPa[0]') || u('uPa')
     };
     this.bS = new Float32Array(20);
     this.bR = new Float32Array(45);
     this.bC = new Float32Array(15);
     this.gl = gl;
+    this.bP = new Float32Array(64);
+    this.bPa = new Float32Array(16);
+    const tc = document.createElement('canvas');
+    tc.width = 512;
+    tc.height = 512;
+    this.tc = tc;
+    this.tx = tc.getContext('2d');
+    this.tex = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.uniform1i(this.u.trail, 0);
+    this.clearSand();
 
     cv.addEventListener('pointerdown', (ev) => this.onDown(ev));
     cv.addEventListener('pointermove', (ev) => this.onMove(ev));
@@ -316,6 +372,8 @@ class Component {
       const s = this.ms[0];
       s.vx = a.dx * a.pw * 32;
       s.vz = a.dz * a.pw * 32;
+      this.puff(s.x, s.z, a.dx, a.dz, a.pw * 4, 5);
+      this.sandScuff(s.x, s.z, 0.45);
     }
   }
 
@@ -397,6 +455,105 @@ class Component {
     } catch (e) {}
   }
 
+  sandDepth() {
+    const v = Number(this.sand);
+    return isFinite(v) ? Math.min(1, Math.max(0, v)) : 0.5;
+  }
+
+  clearSand() {
+    this.parts = [];
+    const tx = this.tx;
+    if (!tx) return;
+    tx.globalCompositeOperation = 'source-over';
+    tx.fillStyle = '#000000';
+    tx.fillRect(0, 0, 512, 512);
+    this.sandDirty = true;
+  }
+
+  sandLine(x0, z0, x1, z1, r) {
+    const tx = this.tx;
+    if (!tx) return;
+    const k = 32;
+    const W = [1.4, 1.0, 0.6];
+    const C = ['#404040', '#808080', '#c8c8c8'];
+    tx.globalCompositeOperation = 'lighten';
+    tx.lineCap = 'round';
+    for (let i = 0; i < 3; i++) {
+      tx.strokeStyle = C[i];
+      tx.lineWidth = r * W[i] * k * (0.7 + 0.6 * this.sandDepth());
+      tx.beginPath();
+      tx.moveTo((x0 + 8) * k, (z0 + 8) * k);
+      tx.lineTo((x1 + 8) * k, (z1 + 8) * k);
+      tx.stroke();
+    }
+    this.sandDirty = true;
+  }
+
+  sandScuff(x, z, rad) {
+    const tx = this.tx;
+    if (!tx) return;
+    const k = 32;
+    const cx = (x + 8) * k, cy = (z + 8) * k, rr = rad * k;
+    const g = tx.createRadialGradient(cx, cy, 0, cx, cy, rr);
+    g.addColorStop(0, '#909090');
+    g.addColorStop(1, '#000000');
+    tx.globalCompositeOperation = 'lighten';
+    tx.fillStyle = g;
+    tx.fillRect(cx - rr, cy - rr, rr * 2, rr * 2);
+    this.sandDirty = true;
+  }
+
+  puff(x, z, dx, dz, str, n) {
+    if (!this.parts) this.parts = [];
+    for (let i = 0; i < n; i++) {
+      if (this.parts.length >= 16) this.parts.shift();
+      const an = Math.random() * 6.283;
+      const s = 0.3 + 0.5 * Math.random();
+      this.parts.push({
+        x: x + (Math.random() - 0.5) * 0.2,
+        y: 0.08,
+        z: z + (Math.random() - 0.5) * 0.2,
+        vx: dx * str * s + Math.cos(an) * 0.8,
+        vy: 0.8 + Math.random() * 1.6,
+        vz: dz * str * s + Math.sin(an) * 0.8,
+        t: 0,
+        life: 0.5 + Math.random() * 0.5,
+        s: 0.14 + Math.random() * 0.1,
+        a: 0.5 * Math.min(1, 0.4 + str / 10)
+      });
+    }
+  }
+
+  sandStep(dt) {
+    const ms = this.ms;
+    for (let i = 0; i < ms.length; i++) {
+      const m = ms[i];
+      if (m.px === undefined) { m.px = m.x; m.pz = m.z; continue; }
+      if (Math.hypot(m.x - m.px, m.z - m.pz) > 0.01) {
+        this.sandLine(m.px, m.pz, m.x, m.z, m.r);
+        m.px = m.x;
+        m.pz = m.z;
+        const sp = Math.hypot(m.vx, m.vz);
+        if (sp > 12 && Math.random() < 0.3) this.puff(m.x, m.z, -m.vx / sp, -m.vz / sp, 1.5, 1);
+      }
+    }
+    const ps = this.parts || [];
+    const k = Math.exp(-3 * dt);
+    for (let i = 0; i < ps.length; i++) {
+      const p = ps[i];
+      p.t += dt;
+      p.vx *= k;
+      p.vz *= k;
+      p.vy = p.vy * k - 2.5 * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.z += p.vz * dt;
+      if (p.y < 0.04) { p.y = 0.04; p.vy = 0; }
+      p.s += 0.35 * dt;
+    }
+    this.parts = ps.filter((p) => p.t < p.life);
+  }
+
   roll(R, ax, az, ang) {
     const c = Math.cos(ang), s = Math.sin(ang), t = 1 - c;
     const M = [
@@ -417,6 +574,9 @@ class Component {
     const pg = Number(this.props.grip);
     const pb = Number(this.props.bounce);
     const grip = isFinite(pg) && pg > 0 ? pg : 22;
+    const sd = this.sandDepth();
+    const gm = 0.5 + 2 * sd * sd;
+    const dm = 0.4 + 1.6 * sd * sd;
     const e = isFinite(pb) && pb > 0 ? pb : 0.92;
     const ms = this.ms;
     const X = 6.2, Z0 = -6.5, Z1 = 6.0;
@@ -425,7 +585,7 @@ class Component {
       if (i === 0 && this.drag) continue;
       const sp = Math.hypot(m.vx, m.vz);
       if (sp <= 0) continue;
-      let ns = Math.max(0, sp - grip * h - 0.6 * sp * h);
+      let ns = Math.max(0, sp - grip * gm * h - dm * sp * h);
       if (ns < 0.02) ns = 0;
       const k = ns / sp;
       const ux = m.vx / sp, uz = m.vz / sp;
@@ -456,6 +616,11 @@ class Component {
           b.vx += jn * ib * nx;
           b.vz += jn * ib * nz;
           this.clink(-vn);
+          if (-vn > 3) {
+            const cx = a.x + nx * a.r, cz = a.z + nz * a.r;
+            this.puff(cx, cz, nx, nz, Math.min(-vn, 20) * 0.25, 3);
+            this.sandScuff(cx, cz, 0.3 + Math.min(-vn / 60, 0.3));
+          }
         }
         const ov = RR - d;
         const wa = ia / (ia + ib), wb = ib / (ia + ib);
@@ -469,10 +634,11 @@ class Component {
 
   draw() {
     const gl = this.gl, u = this.u, ms = this.ms, cv = this.cv;
+    const sd = this.sandDepth();
     for (let i = 0; i < 5; i++) {
       const m = ms[i];
       this.bS[i * 4] = m.x;
-      this.bS[i * 4 + 1] = m.r;
+      this.bS[i * 4 + 1] = m.r * (1 - 0.6 * Math.max(0, sd - 0.5));
       this.bS[i * 4 + 2] = m.z;
       this.bS[i * 4 + 3] = m.r;
       for (let k = 0; k < 9; k++) this.bR[i * 9 + k] = m.R[k];
@@ -493,6 +659,28 @@ class Component {
       gl.uniform1f(u.aimOn, 0);
       gl.uniform4f(u.aim, 0, 0, 0, 0);
     }
+    gl.uniform1f(u.sand, sd);
+    if (this.sandDirty) {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, this.tc);
+      this.sandDirty = false;
+    }
+    const ps = this.parts || [];
+    for (let i = 0; i < 16; i++) {
+      const p = ps[i];
+      if (p) {
+        const f = Math.max(0, 1 - p.t / p.life);
+        this.bP[i * 4] = p.x;
+        this.bP[i * 4 + 1] = p.y;
+        this.bP[i * 4 + 2] = p.z;
+        this.bP[i * 4 + 3] = p.s;
+        this.bPa[i] = p.a * f * Math.sqrt(f) * Math.min(1, p.t / 0.04) * Math.min(1.6, sd * 2);
+      } else {
+        this.bP[i * 4 + 3] = 1;
+        this.bPa[i] = 0;
+      }
+    }
+    gl.uniform4fv(u.P, this.bP);
+    gl.uniform1fv(u.Pa, this.bPa);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
@@ -517,6 +705,7 @@ class Component {
       n++;
     }
     if (n === 32) this._acc = 0;
+    this.sandStep(dt);
     this.draw();
   }
 
@@ -524,8 +713,13 @@ class Component {
     if (!this._setCv) {
       this._setCv = (el) => { if (el) this.cv = el; };
       this._reset = () => { this.resetMarbles(); };
+      this._setSand = (ev) => {
+        const v = Number(ev.target.value);
+        this.sand = v;
+        this.setState({ sand: v });
+      };
     }
-    return { setCanvas: this._setCv, reset: this._reset };
+    return { setCanvas: this._setCv, reset: this._reset, sandVal: this.sandDepth(), setSand: this._setSand };
   }
 }
 
@@ -533,6 +727,7 @@ const app = new Component();
 app.renderVals();
 app.cv = document.querySelector('canvas[data-marble]');
 document.getElementById('reset').addEventListener('click', () => app.resetMarbles());
+document.getElementById('sand-depth').addEventListener('input', (ev) => app._setSand(ev));
 app.componentDidMount();
 </script>
 </body>
