@@ -1,0 +1,539 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kanche marble flick prototype</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500&amp;family=Space+Grotesk:wght@600&amp;display=swap">
+<style>
+html, body { margin: 0; min-height: 100%; background: #1c140d; }
+body { display: flex; align-items: center; justify-content: center; min-height: 100vh; }
+</style>
+</head>
+<body>
+<div style="position: relative; width: min(100vw, 960px); aspect-ratio: 8 / 5; margin: 0 auto; overflow: hidden; background: #6b4a2e; font-family: Inter, system-ui, sans-serif">
+<canvas data-marble="" width="960" height="600" role="img" aria-label="Glass marbles on a dirt ground with a chalk ring. Drag back from the blue marble and release to flick it." style="position: absolute; left: 0px; top: 0px; width: 100%; height: 100%; display: block; touch-action: none; cursor: grab"></canvas>
+<div style="position: absolute; left: 20px; top: 20px; right: 20px; display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; pointer-events: none">
+<div style="display: flex; flex-direction: column; gap: 6px; padding: 12px 16px; background: rgba(24, 17, 11, 0.8); border-radius: 12px">
+<h1 style="margin: 0; font-family: 'Space Grotesk', Inter, system-ui, sans-serif; font-weight: 600; font-size: 20px; line-height: 1.2; color: #ffffff">Kanche flick test</h1>
+<p style="margin: 0; font-size: 14px; line-height: 1.4; color: #f0e6da">Drag back from the blue marble and let go to flick it.</p>
+</div>
+<button id="reset" style="pointer-events: auto; min-height: 44px; padding: 0 18px; border: 0; border-radius: 12px; background: #ffffff; color: #1c140d; font-family: Inter, system-ui, sans-serif; font-weight: 500; font-size: 15px; cursor: pointer">Reset marbles</button>
+</div>
+</div>
+<script>
+const VERT = 'attribute vec2 a; void main(){ gl_Position = vec4(a, 0.0, 1.0); }';
+const FRAG = `
+precision highp float;
+uniform vec2 uRes;
+uniform vec4 uS[5];
+uniform mat3 uR[5];
+uniform vec3 uC[5];
+uniform vec4 uAim;
+uniform float uAimOn;
+const vec3 L = vec3(0.4397, 0.8305, 0.3420);
+
+float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float noise(vec2 p){
+  vec2 i = floor(p); vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float a = hash(i); float b = hash(i + vec2(1.0, 0.0));
+  float c = hash(i + vec2(0.0, 1.0)); float d = hash(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+float fbm(vec2 p){
+  float a = 0.5; float s = 0.0;
+  for(int i = 0; i < 4; i++){
+    s += a * noise(p);
+    p = p * 2.03 + vec2(3.1, 1.7);
+    a *= 0.5;
+  }
+  return s;
+}
+float sphShadow(vec3 ro, vec4 s){
+  vec3 oc = ro - s.xyz;
+  float b = dot(oc, L);
+  float c = dot(oc, oc) - s.w * s.w;
+  float h = b * b - c;
+  if(b > 0.0) return 1.0;
+  return smoothstep(0.0, 1.0, h * 6.0 / b);
+}
+vec3 groundCol(vec2 p){
+  float n = fbm(p * 0.7);
+  vec3 c = mix(vec3(0.27, 0.17, 0.10), vec3(0.40, 0.27, 0.16), n);
+  c *= 0.9 + 0.2 * noise(p * 23.0);
+  c *= 1.0 - 0.25 * smoothstep(0.72, 0.8, noise(p * 6.0 + 7.0));
+  float d = abs(length(p) - 3.0);
+  float line = smoothstep(0.09, 0.03, d) * (0.5 + 0.5 * noise(p * 11.0));
+  c = mix(c, vec3(0.80, 0.77, 0.70), line * 0.85);
+  vec3 P = vec3(p.x, 0.0, p.y);
+  float sh = 1.0;
+  vec3 ca = vec3(0.0);
+  for(int i = 0; i < 5; i++){
+    vec4 s = uS[i];
+    sh *= mix(0.42, 1.0, sphShadow(P, s));
+    vec2 cc = s.xz - L.xz * (s.y / L.y);
+    vec2 dd = p - cc;
+    float g = exp(-dot(dd, dd) / (s.w * s.w * 0.09));
+    ca += (vec3(0.6) + uC[i] * 0.6) * g * 0.55;
+    vec2 e = p - s.xz;
+    sh *= 1.0 - 0.45 * exp(-dot(e, e) / (s.w * s.w * 0.25));
+  }
+  c *= 0.32 + 0.85 * sh;
+  c += c * ca * 2.0;
+  if(uAimOn > 0.5){
+    vec2 a = uAim.xy; vec2 b = uAim.zw;
+    vec2 pa = p - a; vec2 ba = b - a;
+    float bl = max(dot(ba, ba), 0.0001);
+    float h = clamp(dot(pa, ba) / bl, 0.0, 1.0);
+    float dl = length(pa - ba * h);
+    float dash = step(0.5, fract(h * sqrt(bl) * 2.0));
+    c = mix(c, vec3(1.0), smoothstep(0.07, 0.04, dl) * dash * 0.8);
+  }
+  return c;
+}
+vec3 sky(vec3 rd){
+  float t = clamp(rd.y, 0.0, 1.0);
+  vec3 c = mix(vec3(0.95, 0.85, 0.72), vec3(0.42, 0.62, 0.86), pow(t, 0.5));
+  float trees = smoothstep(0.10, 0.04, rd.y + 0.03 * sin(rd.x * 23.0) + 0.02 * sin(rd.z * 37.0));
+  c = mix(c, vec3(0.16, 0.22, 0.14), trees * 0.85);
+  float s = max(dot(rd, L), 0.0);
+  c += vec3(1.0, 0.9, 0.7) * (pow(s, 600.0) * 8.0 + pow(s, 12.0) * 0.25);
+  return c;
+}
+vec3 env(vec3 ro, vec3 rd){
+  if(rd.y < -0.002){
+    float t = -ro.y / rd.y;
+    vec3 p = ro + rd * t;
+    vec3 c = groundCol(p.xz);
+    return mix(c, vec3(0.50, 0.42, 0.33), 1.0 - exp(-t * 0.018));
+  }
+  return sky(rd);
+}
+float vane(vec3 q){
+  float rr = length(q.xz);
+  float a = atan(q.z, q.x) + q.y * 2.6;
+  float blade = smoothstep(0.10, 0.02, abs(sin(1.5 * a)) * rr);
+  return blade * smoothstep(0.62, 0.45, rr) * smoothstep(0.80, 0.55, abs(q.y));
+}
+void main(){
+  vec2 uv = gl_FragCoord.xy / uRes * 2.0 - 1.0;
+  vec3 ro = vec3(0.0, 8.0, 10.0);
+  vec3 fw = vec3(0.0, -0.66436, -0.74741);
+  vec3 rt = vec3(1.0, 0.0, 0.0);
+  vec3 up = vec3(0.0, 0.74741, -0.66436);
+  vec3 rd = normalize(fw * 1.9 + rt * uv.x * (uRes.x / uRes.y) + up * uv.y);
+  float tmin = 1.0e9;
+  vec4 hs = vec4(0.0, 0.0, 0.0, 1.0);
+  mat3 hm = mat3(1.0);
+  vec3 hc = vec3(0.0);
+  for(int i = 0; i < 5; i++){
+    vec4 s = uS[i];
+    vec3 oc = ro - s.xyz;
+    float b = dot(oc, rd);
+    float c = dot(oc, oc) - s.w * s.w;
+    float h = b * b - c;
+    if(h > 0.0){
+      float t = -b - sqrt(h);
+      if(t > 0.0 && t < tmin){ tmin = t; hs = s; hm = uR[i]; hc = uC[i]; }
+    }
+  }
+  vec3 col;
+  if(tmin < 1.0e8){
+    vec3 p = ro + rd * tmin;
+    vec3 n = (p - hs.xyz) / hs.w;
+    float cosi = max(dot(-rd, n), 0.0);
+    float F = 0.04 + 0.96 * pow(1.0 - cosi, 5.0);
+    vec3 rf = reflect(rd, n);
+    vec3 refl = env(p, rf);
+    vec3 ri = refract(rd, n, 1.0 / 1.5);
+    float len = 2.0 * hs.w * max(dot(ri, -n), 0.0);
+    vec3 p2 = p + ri * len;
+    vec3 n2 = (p2 - hs.xyz) / hs.w;
+    vec3 ro2 = refract(ri, -n2, 1.5);
+    if(dot(ro2, ro2) < 0.5) ro2 = reflect(ri, -n2);
+    vec3 refr = env(vec3(p2.x, max(p2.y, 0.002), p2.z), ro2) * vec3(0.90, 0.97, 0.94);
+    float A = 0.0;
+    vec3 sc = vec3(0.0);
+    for(int k = 0; k < 12; k++){
+      float f = (float(k) + 0.5) / 12.0;
+      vec3 q = hm * ((p + ri * len * f) - hs.xyz) / hs.w;
+      float al = vane(q) * 0.55;
+      float li = 0.6 + 0.5 * (1.0 - f);
+      sc += (1.0 - A) * al * hc * li;
+      A += (1.0 - A) * al;
+    }
+    refr = refr * (1.0 - A) + sc;
+    col = mix(refr, refl, F);
+  } else {
+    col = env(ro, rd);
+  }
+  col = 1.0 - exp(-col * 1.5);
+  col = pow(col, vec3(0.4545));
+  col *= 1.0 - 0.09 * dot(uv, uv);
+  gl_FragColor = vec4(col, 1.0);
+}
+`;
+
+class Component {
+  constructor() {
+    this.props = { bounce: 0.92, grip: 22 };
+  }
+
+  componentDidMount() {
+    this._alive = true;
+    this.resetMarbles();
+    const tick = (t) => {
+      if (!this._alive) return;
+      this._raf = requestAnimationFrame(tick);
+      this.frame(t);
+    };
+    this._raf = requestAnimationFrame(tick);
+  }
+
+  componentWillUnmount() {
+    this._alive = false;
+    cancelAnimationFrame(this._raf);
+  }
+
+  resetMarbles() {
+    const mk = (x, z, r, c) => {
+      return { x: x, z: z, vx: 0, vz: 0, r: r, m: r * r * r, c: c, R: [1, 0, 0, 0, 1, 0, 0, 0, 1] };
+    };
+    this.ms = [
+      mk(0, 4.6, 0.44, [0.05, 0.25, 0.9]),
+      mk(0, 0, 0.38, [0.05, 0.6, 0.2]),
+      mk(-0.95, -0.5, 0.38, [0.8, 0.08, 0.06]),
+      mk(0.95, -0.4, 0.38, [0.9, 0.6, 0.05]),
+      mk(0.1, -1.15, 0.38, [0.85, 0.85, 0.9])
+    ];
+    this.aim = null;
+    this.drag = false;
+  }
+
+  setup(cv) {
+    const gl = cv.getContext('webgl', { antialias: false }) || cv.getContext('experimental-webgl');
+    if (!gl) { this._fail = true; return; }
+    const sh = (type, src) => {
+      const s = gl.createShader(type);
+      gl.shaderSource(s, src);
+      gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+        console.error('[marble] shader', gl.getShaderInfoLog(s));
+        return null;
+      }
+      return s;
+    };
+    const vs = sh(gl.VERTEX_SHADER, VERT);
+    const fs = sh(gl.FRAGMENT_SHADER, FRAG);
+    if (!vs || !fs) { this._fail = true; return; }
+    const pr = gl.createProgram();
+    gl.attachShader(pr, vs);
+    gl.attachShader(pr, fs);
+    gl.linkProgram(pr);
+    if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) {
+      console.error('[marble] link', gl.getProgramInfoLog(pr));
+      this._fail = true;
+      return;
+    }
+    gl.useProgram(pr);
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+    const loc = gl.getAttribLocation(pr, 'a');
+    gl.enableVertexAttribArray(loc);
+    gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+    const u = (n) => gl.getUniformLocation(pr, n);
+    this.u = {
+      res: u('uRes'),
+      S: u('uS[0]') || u('uS'),
+      R: u('uR[0]') || u('uR'),
+      C: u('uC[0]') || u('uC'),
+      aim: u('uAim'),
+      aimOn: u('uAimOn')
+    };
+    this.bS = new Float32Array(20);
+    this.bR = new Float32Array(45);
+    this.bC = new Float32Array(15);
+    this.gl = gl;
+
+    cv.addEventListener('pointerdown', (ev) => this.onDown(ev));
+    cv.addEventListener('pointermove', (ev) => this.onMove(ev));
+    cv.addEventListener('pointerup', (ev) => this.onUp(ev));
+    cv.addEventListener('pointercancel', (ev) => this.onUp(ev));
+  }
+
+  toGround(ev) {
+    const cv = this.cv;
+    const rect = cv.getBoundingClientRect();
+    const u = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+    const v = 1 - ((ev.clientY - rect.top) / rect.height) * 2;
+    const asp = cv.width / cv.height;
+    const dx = u * asp;
+    const dy = -0.66436 * 1.9 + 0.74741 * v;
+    const dz = -0.74741 * 1.9 - 0.66436 * v;
+    const t = (0.5 - 8) / dy;
+    return [dx * t, 10 + dz * t];
+  }
+
+  onDown(ev) {
+    if (!this.ms) return;
+    const g = this.toGround(ev);
+    const s = this.ms[0];
+    if (Math.hypot(g[0] - s.x, g[1] - s.z) > 1.3) return;
+    this.drag = true;
+    s.vx = 0;
+    s.vz = 0;
+    this.aim = { dx: 0, dz: -1, pw: 0 };
+    try { this.cv.setPointerCapture(ev.pointerId); } catch (e) {}
+    try {
+      if (!this.ac) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (AC) this.ac = new AC();
+      }
+      if (this.ac && this.ac.state === 'suspended') this.ac.resume();
+    } catch (e) {}
+    ev.preventDefault();
+  }
+
+  onMove(ev) {
+    if (!this.drag) return;
+    const g = this.toGround(ev);
+    const s = this.ms[0];
+    const px = s.x - g[0];
+    const pz = s.z - g[1];
+    const len = Math.hypot(px, pz);
+    if (len < 0.05) { this.aim = { dx: 0, dz: -1, pw: 0 }; return; }
+    this.aim = { dx: px / len, dz: pz / len, pw: Math.min(len, 2.4) / 2.4 };
+  }
+
+  onUp(ev) {
+    if (!this.drag) return;
+    this.drag = false;
+    const a = this.aim;
+    this.aim = null;
+    if (a && a.pw > 0.05) {
+      const s = this.ms[0];
+      s.vx = a.dx * a.pw * 32;
+      s.vz = a.dz * a.pw * 32;
+    }
+  }
+
+  clink(v) {
+    const ac = this.ac;
+    if (!ac || v < 0.3) return;
+    try {
+      const now = ac.currentTime;
+      if (this._lc && now - this._lc < 0.012) return;
+      this._lc = now;
+      if (!this.nb) {
+        const len = Math.floor(ac.sampleRate * 0.06);
+        this.nb = ac.createBuffer(1, len, ac.sampleRate);
+        const d = this.nb.getChannelData(0);
+        for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+      }
+      const vol = Math.pow(Math.min(v / 22, 1), 0.7) * 0.6;
+      const layer = (freq, q, gain, dur) => {
+        const src = ac.createBufferSource();
+        src.buffer = this.nb;
+        const bp = ac.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.value = freq;
+        bp.Q.value = q;
+        const g = ac.createGain();
+        g.gain.setValueAtTime(gain, now);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+        src.connect(bp);
+        bp.connect(g);
+        g.connect(ac.destination);
+        src.start(now, Math.random() * 0.02);
+        src.stop(now + dur + 0.01);
+      };
+      layer(5200 + Math.random() * 900, 0.8, vol, 0.012);
+      layer(2100 + Math.random() * 300, 1.4, vol * 0.7, 0.022);
+      const o = ac.createOscillator();
+      const og = ac.createGain();
+      o.type = 'triangle';
+      o.frequency.value = 6800 + Math.random() * 800;
+      og.gain.setValueAtTime(vol * 0.18, now);
+      og.gain.exponentialRampToValueAtTime(0.0001, now + 0.01);
+      o.connect(og);
+      og.connect(ac.destination);
+      o.start(now);
+      o.stop(now + 0.02);
+    } catch (e) {}
+  }
+
+  rollSound() {
+    const ac = this.ac;
+    if (!ac || !this.ms) return;
+    try {
+      if (!this.rg) {
+        const len = Math.floor(ac.sampleRate);
+        const buf = ac.createBuffer(1, len, ac.sampleRate);
+        const d = buf.getChannelData(0);
+        for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+        const src = ac.createBufferSource();
+        src.buffer = buf;
+        src.loop = true;
+        const bp = ac.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.value = 600;
+        bp.Q.value = 0.6;
+        const g = ac.createGain();
+        g.gain.value = 0;
+        src.connect(bp);
+        bp.connect(g);
+        g.connect(ac.destination);
+        src.start();
+        this.rg = g;
+        this.rf = bp;
+      }
+      let tot = 0;
+      for (let i = 0; i < this.ms.length; i++) tot += Math.hypot(this.ms[i].vx, this.ms[i].vz);
+      const now = ac.currentTime;
+      this.rg.gain.setTargetAtTime(Math.min(tot / 50, 1) * 0.06, now, 0.04);
+      this.rf.frequency.setTargetAtTime(500 + Math.min(tot, 40) * 25, now, 0.04);
+    } catch (e) {}
+  }
+
+  roll(R, ax, az, ang) {
+    const c = Math.cos(ang), s = Math.sin(ang), t = 1 - c;
+    const M = [
+      t * ax * ax + c, -s * az, t * ax * az,
+      s * az, c, -s * ax,
+      t * ax * az, s * ax, t * az * az + c
+    ];
+    const o = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+    for (let i = 0; i < 3; i++) {
+      for (let j = 0; j < 3; j++) {
+        o[i * 3 + j] = M[i * 3] * R[j] + M[i * 3 + 1] * R[3 + j] + M[i * 3 + 2] * R[6 + j];
+      }
+    }
+    for (let k = 0; k < 9; k++) R[k] = o[k];
+  }
+
+  step(h) {
+    const pg = Number(this.props.grip);
+    const pb = Number(this.props.bounce);
+    const grip = isFinite(pg) && pg > 0 ? pg : 22;
+    const e = isFinite(pb) && pb > 0 ? pb : 0.92;
+    const ms = this.ms;
+    const X = 6.2, Z0 = -6.5, Z1 = 6.0;
+    for (let i = 0; i < ms.length; i++) {
+      const m = ms[i];
+      if (i === 0 && this.drag) continue;
+      const sp = Math.hypot(m.vx, m.vz);
+      if (sp <= 0) continue;
+      let ns = Math.max(0, sp - grip * h - 0.6 * sp * h);
+      if (ns < 0.02) ns = 0;
+      const k = ns / sp;
+      const ux = m.vx / sp, uz = m.vz / sp;
+      m.vx *= k;
+      m.vz *= k;
+      m.x += m.vx * h;
+      m.z += m.vz * h;
+      if (ns > 0) this.roll(m.R, uz, -ux, (ns * h) / m.r);
+      if (m.x > X - m.r) { m.x = X - m.r; if (m.vx > 0) m.vx = -m.vx * 0.5; }
+      if (m.x < -X + m.r) { m.x = -X + m.r; if (m.vx < 0) m.vx = -m.vx * 0.5; }
+      if (m.z > Z1 - m.r) { m.z = Z1 - m.r; if (m.vz > 0) m.vz = -m.vz * 0.5; }
+      if (m.z < Z0 + m.r) { m.z = Z0 + m.r; if (m.vz < 0) m.vz = -m.vz * 0.5; }
+    }
+    for (let i = 0; i < ms.length; i++) {
+      for (let j = i + 1; j < ms.length; j++) {
+        const a = ms[i], b = ms[j];
+        const dx = b.x - a.x, dz = b.z - a.z;
+        const d = Math.hypot(dx, dz);
+        const RR = 2 * Math.sqrt(a.r * b.r);
+        if (d >= RR || d < 1e-6) continue;
+        const nx = dx / d, nz = dz / d;
+        const ia = 1 / a.m, ib = 1 / b.m;
+        const vn = (b.vx - a.vx) * nx + (b.vz - a.vz) * nz;
+        if (vn < 0) {
+          const jn = (-(1 + e) * vn) / (ia + ib);
+          a.vx -= jn * ia * nx;
+          a.vz -= jn * ia * nz;
+          b.vx += jn * ib * nx;
+          b.vz += jn * ib * nz;
+          this.clink(-vn);
+        }
+        const ov = RR - d;
+        const wa = ia / (ia + ib), wb = ib / (ia + ib);
+        a.x -= nx * ov * wa;
+        a.z -= nz * ov * wa;
+        b.x += nx * ov * wb;
+        b.z += nz * ov * wb;
+      }
+    }
+  }
+
+  draw() {
+    const gl = this.gl, u = this.u, ms = this.ms, cv = this.cv;
+    for (let i = 0; i < 5; i++) {
+      const m = ms[i];
+      this.bS[i * 4] = m.x;
+      this.bS[i * 4 + 1] = m.r;
+      this.bS[i * 4 + 2] = m.z;
+      this.bS[i * 4 + 3] = m.r;
+      for (let k = 0; k < 9; k++) this.bR[i * 9 + k] = m.R[k];
+      this.bC[i * 3] = m.c[0];
+      this.bC[i * 3 + 1] = m.c[1];
+      this.bC[i * 3 + 2] = m.c[2];
+    }
+    gl.viewport(0, 0, cv.width, cv.height);
+    gl.uniform2f(u.res, cv.width, cv.height);
+    gl.uniform4fv(u.S, this.bS);
+    gl.uniformMatrix3fv(u.R, false, this.bR);
+    gl.uniform3fv(u.C, this.bC);
+    const a = this.aim, s = ms[0];
+    if (a && a.pw > 0.02) {
+      gl.uniform1f(u.aimOn, 1);
+      gl.uniform4f(u.aim, s.x, s.z, s.x + a.dx * a.pw * 3.5, s.z + a.dz * a.pw * 3.5);
+    } else {
+      gl.uniform1f(u.aimOn, 0);
+      gl.uniform4f(u.aim, 0, 0, 0, 0);
+    }
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  frame(t) {
+    if (this._fail || !this.ms) return;
+    if (this.cv && this.cv.isConnected === false) { this.cv = null; this.gl = null; }
+    if (!this.gl) {
+      const cv = this.cv || document.querySelector('canvas[data-marble]');
+      if (!cv) return;
+      this.cv = cv;
+      this.setup(cv);
+      if (!this.gl) return;
+    }
+    const dt = Math.min((t - (this._last || t)) / 1000, 0.05);
+    this._last = t;
+    this._acc = (this._acc || 0) + dt;
+    const h = 1 / 480;
+    let n = 0;
+    while (this._acc >= h && n < 32) {
+      this.step(h);
+      this._acc -= h;
+      n++;
+    }
+    if (n === 32) this._acc = 0;
+    this.draw();
+  }
+
+  renderVals() {
+    if (!this._setCv) {
+      this._setCv = (el) => { if (el) this.cv = el; };
+      this._reset = () => { this.resetMarbles(); };
+    }
+    return { setCanvas: this._setCv, reset: this._reset };
+  }
+}
+
+const app = new Component();
+app.renderVals();
+app.cv = document.querySelector('canvas[data-marble]');
+document.getElementById('reset').addEventListener('click', () => app.resetMarbles());
+app.componentDidMount();
+</script>
+</body>
+</html>
